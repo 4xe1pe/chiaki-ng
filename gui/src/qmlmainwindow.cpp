@@ -1,3 +1,4 @@
+#include <vector>
 #include "qmlmainwindow.h"
 #include "qmlbackend.h"
 #include "qmlsvgprovider.h"
@@ -5024,6 +5025,41 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME,
         };
 
+        // Victus 15 fb fork: pin Vulkan rendering/decoding to one GPU.
+        // Default is the AMD iGPU (Radeon 780M), which drives the laptop screen,
+        // so frames never cross between GPUs. Override with env var CHIAKI_GPU
+        // (e.g. CHIAKI_GPU=nvidia), matched as case-insensitive substring of the device name.
+        VkPhysicalDevice pinned_phys_dev = VK_NULL_HANDLE;
+        {
+            QByteArray want = qgetenv("CHIAKI_GPU").trimmed().toLower();
+            if (want.isEmpty())
+                want = "radeon";
+            auto enum_devs = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+                placebo_vk_inst->get_proc_addr(placebo_vk_inst->instance, "vkEnumeratePhysicalDevices"));
+            auto get_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+                placebo_vk_inst->get_proc_addr(placebo_vk_inst->instance, "vkGetPhysicalDeviceProperties"));
+            uint32_t n = 0;
+            if (enum_devs && get_props && enum_devs(placebo_vk_inst->instance, &n, nullptr) == VK_SUCCESS && n > 0)
+            {
+                std::vector<VkPhysicalDevice> devs(n);
+                enum_devs(placebo_vk_inst->instance, &n, devs.data());
+                for (uint32_t i = 0; i < n; i++)
+                {
+                    VkPhysicalDeviceProperties props;
+                    get_props(devs[i], &props);
+                    const QByteArray name = QByteArray(props.deviceName).toLower();
+                    qCInfo(chiakiGui) << "Vulkan device" << i << props.deviceName;
+                    if (pinned_phys_dev == VK_NULL_HANDLE && name.contains(want))
+                    {
+                        pinned_phys_dev = devs[i];
+                        qCInfo(chiakiGui) << "Pinning Vulkan device to" << props.deviceName;
+                    }
+                }
+            }
+            if (pinned_phys_dev == VK_NULL_HANDLE)
+                qCInfo(chiakiGui) << "No Vulkan device matched" << want << ", using libplacebo default";
+        }
+
         struct pl_vulkan_params vulkan_params = {
             .instance = placebo_vk_inst->instance,
             .get_proc_addr = placebo_vk_inst->get_proc_addr,
@@ -5033,6 +5069,7 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             .opt_extensions = opt_dev_extensions,
             .num_opt_extensions = 4,
         };
+        vulkan_params.device = pinned_phys_dev;
         placebo_vulkan = pl_vulkan_create(placebo_log, &vulkan_params);
         if (!placebo_vulkan) {
             fallbackToOpenGL(QStringLiteral("Failed to create Vulkan device"));
