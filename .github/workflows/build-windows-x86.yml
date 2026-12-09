@@ -64,6 +64,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Qt diagnostics
+        continue-on-error: true
+        run: |
+          python -m pip install aqtinstall
+          python -m aqt list-qt windows desktop --spec "6.12" 2>&1
+          $v = (python -m aqt list-qt windows desktop --spec "6.12" --latest-version 2>&1 | Select-Object -Last 1)
+          echo "LATEST: $v"
+          python -m aqt list-qt windows desktop --arch $v 2>&1
+          python -m aqt list-qt windows desktop --modules $v win64_msvc2022_64 2>&1
+
       - name: Setup Qt
         uses: jurplel/install-qt-action@v4
         with:
